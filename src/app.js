@@ -15,7 +15,6 @@ const RESTATUS = { ban_giao: 'Đã bàn giao', dang_ban: 'Đang bán', thi_cong:
 const BENEFIT = { cao: 'Cao', trung_binh: 'Trung bình', thap: 'Thấp' };
 const CITY = { hn: 'Hà Nội', hcm: 'TP.HCM' };
 const FIELD = { status: 'Trạng thái', pBuild: '% thi công', pDisb: '% giải ngân', pGpmb: '% GPMB', start: 'Khởi công', end: 'Hoàn thành', capital: 'Tổng vốn (tỷ)', note: 'Ghi chú', srcUrl: 'Link nguồn', benefit: 'Mức hưởng lợi', benefitNote: 'Nhận định' };
-const NUMF = ['pBuild', 'pDisb', 'pGpmb', 'capital'];
 
 const S = { city: 'hn', tab: 'map', layers: new Set(Object.keys(LAYERS)), types: new Set(Object.keys(TYPES)), statuses: new Set(Object.keys(STATUS)),
   groups: new Set(Object.keys(GROUPS)), q: '', lateOnly: false, t1: 1, t2: 3, sel: null, sort: { k: 'end', d: 1 } };
@@ -72,6 +71,7 @@ function initMap() {
   map.on('click', () => { if (S.sel) { S.sel = null; closeDrawer(); drawMap(); } });
 }
 function drawBase() {
+  if (!map) return;
   baseLayer.clearLayers();
   const g = base.geo[S.city];
   L.polygon(g.boundary, { renderer, color: '#3d6a96', weight: 1.5, fillColor: '#0d2742', fillOpacity: 1, interactive: false }).addTo(baseLayer);
@@ -189,7 +189,8 @@ const COLS = [
 function sortVal(p, k) {
   if (k === 'delay') return C.delayMonths(p);
   if (k === 'links') return linksOfInfra(p).length;
-  if (k === 'start' || k === 'end' || k === 'asOf') return C.ymNum(p[k]);
+  if (k === 'asOf') return C.ymNum(p.updatedAt ? p.updatedAt.slice(0, 7) : p.asOf);
+  if (k === 'start' || k === 'end') return C.ymNum(p[k]);
   return p[k];
 }
 function drawList() {
@@ -236,6 +237,8 @@ function drawGantt() {
         bar += '<span class="g-lbl" style="left:calc(' + x(e + 1) + '% + 6px)">' + esc(C.fmtYm(p.end)) + (typeof p.pBuild === 'number' && p.pBuild < 100 ? ' · ' + pctTxt(p.pBuild) : '') + '</span>';
       } else if (e != null) {
         bar += '<span class="g-ms" style="left:' + x(e + 1) + '%" title="Hoàn thành ' + esc(C.fmtYm(p.end)) + '"></span><span class="g-lbl" style="left:calc(' + x(e + 1) + '% + 10px)">' + esc(C.fmtYm(p.end)) + (s == null ? ' · chưa có mốc khởi công' : '') + '</span>';
+      } else if (s != null) {
+        bar += '<span class="g-ms" style="left:' + x(s) + '%;background:#9fb0c3" title="Khởi công ' + esc(C.fmtYm(p.start)) + '"></span><span class="g-lbl" style="left:calc(' + x(s) + '% + 10px)">Khởi công ' + esc(C.fmtYm(p.start)) + ' · chưa có mốc hoàn thành</span>';
       } else bar += '<span class="g-lbl" style="left:4px">Chưa có mốc công bố</span>';
       html += '<div class="g-row" data-id="' + esc(p.id) + '"><div class="g-name" title="' + esc(p.name) + '">' + esc(p.name) + '</div><div class="g-track">' + grid + bar + '</div></div>';
     });
@@ -280,7 +283,8 @@ function pctRow(label, v) { return '<div class="pct"><span>' + label + '</span><
 function histFor(id) { return history.filter(h => h.pid === id); }
 function sparkline(id, p) {
   const pts = histFor(id).filter(h => (h.changes || []).some(c => c.f === 'pBuild')).map(h => ({ t: Date.parse(h.at), v: +h.changes.find(c => c.f === 'pBuild').to })).filter(o => !isNaN(o.t) && !isNaN(o.v)).sort((a, b) => a.t - b.t);
-  if (typeof p.pBuild === 'number' && p.asOf && !p.updatedAt) pts.unshift({ t: Date.parse(p.asOf + '-15'), v: p.pBuild });
+  const b0 = base.infra.find(x => x.id === id);
+  if (b0 && typeof b0.pBuild === 'number' && b0.asOf) pts.unshift({ t: Date.parse(b0.asOf + '-15'), v: b0.pBuild });
   if (pts.length < 2) return '<p class="msg">Lịch sử % thi công sẽ hiện ở đây sau lần cập nhật tiếp theo.</p>';
   const t0 = pts[0].t, t1 = pts[pts.length - 1].t || t0 + 1, W = 400, H = 60;
   const d = pts.map((o, i) => (i ? 'L' : 'M') + ((o.t - t0) / Math.max(1, t1 - t0) * (W - 10) + 5).toFixed(1) + ' ' + (H - 5 - o.v / 100 * (H - 10)).toFixed(1)).join(' ');
@@ -300,14 +304,14 @@ async function fillNames(root) {
 }
 function editForm(kind, rec) {
   if (!db || canWrite === false) return '';
-  const inp = (f, type, extra) => '<label' + (extra || '') + '>' + FIELD[f] + '<input name="' + f + '" type="' + type + '" value="' + esc(rec[f] ?? '') + '"' + (type === 'number' ? ' step="0.1" min="0"' : '') + '></label>';
+  const inp = (f, type, extra) => '<label' + (extra || '') + '>' + FIELD[f] + '<input name="' + f + '" type="' + type + '" value="' + esc(rec[f] ?? '') + '"' + (type === 'number' ? ' step="any" min="0"' : '') + '></label>';
   const body = kind === 'infra'
     ? '<label>Trạng thái<select name="status">' + Object.entries(STATUS).map(([k, v]) => '<option value="' + k + '"' + (rec.status === k ? ' selected' : '') + '>' + v + '</option>').join('') + '</select></label>' +
       inp('pBuild', 'number') + inp('pDisb', 'number') + inp('pGpmb', 'number') + inp('start', 'month') + inp('end', 'month') + inp('capital', 'number') + inp('srcUrl', 'url', ' class="w"') +
       '<label class="w">Ghi chú<textarea name="note" rows="3">' + esc(rec.note || '') + '</textarea></label>'
     : '<label class="w">Mức hưởng lợi<select name="benefit"><option value="">Chưa đánh giá</option>' + Object.entries(BENEFIT).map(([k, v]) => '<option value="' + k + '"' + (rec.benefit === k ? ' selected' : '') + '>' + v + '</option>').join('') + '</select></label>' +
       '<label class="w">Nhận định<textarea name="benefitNote" rows="3">' + esc(rec.benefitNote || '') + '</textarea></label>';
-  return '<details' + (kind === 're' ? ' open' : '') + '><summary class="btn pri" style="display:inline-block;margin-top:16px">' + (kind === 'infra' ? 'Cập nhật số liệu' : 'Đánh giá hưởng lợi') + '</summary>' +
+  return '<details><summary class="btn pri" style="display:inline-block;margin-top:16px">' + (kind === 'infra' ? 'Cập nhật số liệu' : 'Đánh giá hưởng lợi') + '</summary>' +
     '<form class="ed" data-kind="' + kind + '" data-id="' + esc(rec.id) + '" style="margin-top:12px">' + body + '<div class="w" style="display:flex;gap:10px;align-items:center"><button class="btn pink" type="submit">Lưu</button><span class="msg" data-msg></span></div></form></details>';
 }
 function openDrawer() {
@@ -350,16 +354,25 @@ async function save(kind, id, vals, via) {
   const changes = C.diffFields(rec, vals);
   if (!changes.length) return 'Không có thay đổi.';
   const at = new Date().toISOString();
-  const doc = Object.assign({}, ov[id] || {}, vals, { updatedAt: at, updatedBy: myId || '' });
+  // Only changed fields enter the overlay, so untouched baseline values keep their "unverified" flag; null = cleared.
+  const doc = Object.assign({}, ov[id] || {}, { updatedAt: at, updatedBy: myId || '' });
+  changes.forEach(c => { doc[c.f] = c.to === undefined ? null : c.to; });
   await db.doc((kind === 'infra' ? 'updates/' : 'reupdates/') + id).set(doc);
   await db.collection('history').add({ pid: id, kind, changes, by: myId || '', at, via: via || 'form' });
   return 'Đã lưu ' + changes.length + ' thay đổi.';
 }
-function readForm(form) {
+/** Form/proposal values → {field: value|null}; throws with the field label when a value is invalid. */
+function cleanAll(entries) {
   const vals = {};
-  new FormData(form).forEach((v, k) => { v = String(v).trim(); if (v === '') return; vals[k] = NUMF.includes(k) ? Math.min(k === 'capital' ? 1e9 : 100, Math.max(0, +v)) : v; });
+  entries.forEach(([k, v]) => {
+    if (!C.EDITABLE.includes(k)) return;
+    const c = C.cleanValue(k, v);
+    if (c === undefined) throw { code: 'bad_value', field: FIELD[k] || k };
+    vals[k] = c;
+  });
   return vals;
 }
+const readForm = form => cleanAll([...new FormData(form).entries()]);
 function drawQueue() {
   const pend = proposals.filter(p => p.state === 'pending');
   $('qtab').hidden = !db; $('qn').textContent = pend.length;
@@ -372,12 +385,25 @@ function drawQueue() {
       (canWrite === false ? '' : '<div style="display:flex;gap:8px;margin-top:10px"><button class="btn pink" data-ok="' + esc(pr.id) + '">Duyệt</button><button class="btn" data-no="' + esc(pr.id) + '">Bỏ</button><span class="msg" data-qmsg="' + esc(pr.id) + '"></span></div>') + '</div>';
   }).join('') : '<p class="msg">Không có đề xuất nào đang chờ.</p>';
 }
+const deciding = new Set();
 async function decide(id, ok) {
+  if (deciding.has(id)) return;
   const pr = proposals.find(p => p.id === id), m = document.querySelector('[data-qmsg="' + CSS.escape(id) + '"]');
+  if (!pr) return;
+  deciding.add(id);
+  document.querySelectorAll('[data-ok="' + CSS.escape(id) + '"],[data-no="' + CSS.escape(id) + '"]').forEach(b => { b.disabled = true; });
   try {
-    if (ok) { const vals = {}; Object.entries(pr.changes || {}).forEach(([f, v]) => { if (C.EDITABLE.includes(f)) vals[f] = NUMF.includes(f) ? +v : String(v); }); if (pr.srcUrl && pr.kind !== 're') vals.srcUrl = pr.srcUrl; await save(pr.kind || 'infra', pr.pid, vals, 'proposal'); }
+    if (ok) {
+      const entries = Object.entries(pr.changes || {}).filter(([, v]) => v !== null && v !== '');
+      if (pr.srcUrl && pr.kind !== 're') entries.push(['srcUrl', pr.srcUrl]);
+      await save(pr.kind || 'infra', pr.pid, cleanAll(entries), 'proposal');
+    }
     await db.doc('proposals/' + id).update({ state: ok ? 'approved' : 'rejected', decidedBy: myId || '', decidedAt: new Date().toISOString() });
-  } catch (e) { if (m) m.textContent = 'Không lưu được (' + (e.code || 'lỗi') + ').'; if (e.code === 'invalid_argument') canWrite = false; }
+  } catch (e) {
+    if (m) m.textContent = e.code === 'bad_value' ? 'Giá trị đề xuất không hợp lệ ở trường ' + e.field + '; hãy bấm Bỏ.' : 'Không lưu được (' + (e.code || 'lỗi') + ').';
+    if (e.code === 'invalid_argument') canWrite = false;
+    document.querySelectorAll('[data-ok="' + CSS.escape(id) + '"],[data-no="' + CSS.escape(id) + '"]').forEach(b => { b.disabled = false; });
+  } finally { deciding.delete(id); }
 }
 
 /* ---------- live data ---------- */
@@ -393,7 +419,7 @@ async function connect() {
   const toMap = snap => Object.fromEntries(snap.docs.map(d => [d.id, d.data()]));
   db.collection('updates').onSnapshot(snap => { done(snap); overlay = toMap(snap); recompute(); renderAll(); }, fail);
   db.collection('reupdates').onSnapshot(snap => { done(snap); reOverlay = toMap(snap); recompute(); renderAll(); }, fail);
-  db.collection('history').orderBy('at', 'desc').limit(800).onSnapshot(snap => { done(snap); history = snap.docs.map(d => d.data()); if (S.sel) openDrawer(); }, fail);
+  db.collection('history').orderBy('at', 'desc').limit(800).onSnapshot(snap => { done(snap); history = snap.docs.map(d => d.data()); if (S.sel && !editing()) openDrawer(); }, fail);
   db.collection('proposals').orderBy('at', 'desc').limit(300).onSnapshot(snap => { done(snap); proposals = snap.docs.map(d => Object.assign({ id: d.id }, d.data())); drawQueue(); }, fail);
   drawQueue();
 }
@@ -402,7 +428,12 @@ async function connect() {
 function renderAll() {
   drawKpis(); drawSide(); drawMap();
   if (S.tab === 'list') drawList(); if (S.tab === 'time') drawGantt(); if (S.tab === 'ana') drawAnalysis(); if (S.tab === 'queue') drawQueue();
-  if (S.sel && $('drawer').classList.contains('on') && !document.activeElement.closest('#drawer form')) openDrawer();
+  if (S.sel && $('drawer').classList.contains('on') && !editing()) openDrawer();
+}
+/** True while the user has the drawer's edit form open or focused, so live refreshes must not rebuild it. */
+function editing() {
+  const d = $('drawer');
+  return !!(d.querySelector('details[open] form') || (document.activeElement && document.activeElement.closest('#drawer form')));
 }
 function setTab(t, push) {
   S.tab = t;
@@ -438,7 +469,7 @@ function bind() {
     const f = e.target, m = f.querySelector('[data-msg]'), btn = f.querySelector('button[type=submit]');
     btn.disabled = true; m.textContent = 'Đang lưu…';
     try { m.textContent = await save(f.dataset.kind, f.dataset.id, readForm(f)); }
-    catch (err) { m.textContent = err && err.code === 'invalid_argument' ? 'Bạn chưa có quyền chỉnh sửa trang này.' : err && err.code === 'quota_exceeded' ? 'Kho dữ liệu đã đầy, cần dọn lịch sử cũ.' : 'Không lưu được, thử lại sau.'; if (err && err.code === 'invalid_argument') canWrite = false; }
+    catch (err) { m.textContent = err && err.code === 'bad_value' ? 'Giá trị không hợp lệ: ' + err.field + '.' : err && err.code === 'invalid_argument' ? 'Bạn chưa có quyền chỉnh sửa trang này.' : err && err.code === 'quota_exceeded' ? 'Kho dữ liệu đã đầy, cần dọn lịch sử cũ.' : 'Không lưu được, thử lại sau.'; if (err && err.code === 'invalid_argument') canWrite = false; }
     btn.disabled = false;
   });
   $('list-q').addEventListener('input', e => { S.q = e.target.value; const q = $('q'); if (q) q.value = S.q; renderAll(); });

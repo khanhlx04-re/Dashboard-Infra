@@ -74,7 +74,11 @@
       const u = overlay && overlay[p.id];
       if (!u) return p;
       const out = Object.assign({}, p);
-      EDITABLE.concat(['updatedAt', 'updatedBy']).forEach(f => { if (u[f] !== undefined && u[f] !== null && u[f] !== '') out[f] = u[f]; });
+      EDITABLE.forEach(f => {
+        if (!Object.prototype.hasOwnProperty.call(u, f)) return;
+        if (u[f] === null || u[f] === '') delete out[f]; else out[f] = u[f];
+      });
+      ['updatedAt', 'updatedBy'].forEach(f => { if (u[f]) out[f] = u[f]; });
       if (u.end && p.end && u.end !== p.end && !p.endOrig) out.endOrig = p.end;
       return out;
     });
@@ -83,6 +87,16 @@
   function diffFields(before, after) {
     return EDITABLE.filter(f => after[f] !== undefined && String(after[f] ?? '') !== String(before[f] ?? ''))
       .map(f => ({ f, from: before[f], to: after[f] }));
+  }
+
+  const NUMERIC = { pBuild: 100, pDisb: 100, pGpmb: 100, capital: 1e9 };
+  /** Normalise one user/proposal value: blank → null (clear), invalid → undefined (reject), numbers clamped. */
+  function cleanValue(f, v) {
+    const s = String(v ?? '').trim();
+    if (s === '') return null;
+    if (f in NUMERIC) { if (!/^-?\d+(\.\d+)?$/.test(s)) return undefined; return Math.min(NUMERIC[f], Math.max(0, +s)); }
+    if (f === 'start' || f === 'end') return /^\d{4}(-\d{2})?$/.test(s) ? s : undefined;
+    return s;
   }
 
   function fold(s) {
@@ -125,5 +139,5 @@
   function fmtCap(n) { return typeof n === 'number' ? fmtNum(n) + ' tỷ' : '—'; }
 
   root.Core = { haversine, distToLine, reRadius, reDistance, linkTier, ymNum, delayMonths, isLate, fmtYm,
-    EDITABLE, applyOverlay, diffFields, fold, filterInfra, completionsByYear, capitalBy, fmtNum, fmtCap };
+    EDITABLE, applyOverlay, diffFields, cleanValue, fold, filterInfra, completionsByYear, capitalBy, fmtNum, fmtCap };
 })(typeof window !== 'undefined' ? window : globalThis);

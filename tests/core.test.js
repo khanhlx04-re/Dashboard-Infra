@@ -61,6 +61,18 @@
     const out = C.applyOverlay(base, { a: { end: '2028-03' } });
     eq(out[0].endOrig, '2027-06'); eq(out[0].end, '2028-03');
   });
+  test('applyOverlay: explicit null clears a field', () => {
+    const out = C.applyOverlay([{ id: 'a', note: 'x', benefit: 'cao', pBuild: 5 }], { a: { note: null, benefit: '' } });
+    eq(out[0].note, undefined); eq(out[0].benefit, undefined); eq(out[0].pBuild, 5);
+  });
+  test('diffFields: clearing a field is a change, blank→blank is not', () => {
+    eq(C.diffFields({ note: 'x', pDisb: null }, { note: null, pDisb: null }), [{ f: 'note', from: 'x', to: null }]);
+  });
+  test('cleanValue: numbers clamped, junk rejected, blanks → null', () => {
+    eq(C.cleanValue('pBuild', '45'), 45); eq(C.cleanValue('pBuild', '145'), 100); eq(C.cleanValue('pBuild', '45%'), undefined);
+    eq(C.cleanValue('capital', '12000.5'), 12000.5); eq(C.cleanValue('note', '  '), null); eq(C.cleanValue('end', '2027-06'), '2027-06');
+    eq(C.cleanValue('end', '06/2027'), undefined);
+  });
   test('diffFields: lists changed editable fields only', () => {
     eq(C.diffFields({ pBuild: 50, end: '2027-06', name: 'x' }, { pBuild: 55, end: '2027-06', name: 'y' }), [{ f: 'pBuild', from: 50, to: 55 }]);
   });
