@@ -135,17 +135,24 @@ function focusOn(kind, id) {
 /* ---------- filters rail + side list ---------- */
 function buildRail() {
   const ck = (grp, k, label, sw) => '<label class="chk"><input type="checkbox" data-g="' + grp + '" value="' + k + '" checked>' + sw + esc(label) + '</label>';
+  const hd = (t, grp) => '<h3 class="hd">' + t + (grp ? '<span class="all"><button type="button" data-all="' + grp + '" data-on="1" title="Chọn tất cả">Tất cả</button><button type="button" data-all="' + grp + '" data-on="" title="Bỏ chọn tất cả">Bỏ hết</button></span>' : '') + '</h3>';
   $('rail').innerHTML =
     '<input type="search" id="q" placeholder="Tìm dự án…" aria-label="Tìm dự án">' +
     '<h3>Layer</h3>' + Object.entries(LAYERS).map(([k, v]) => ck('layers', k, v, '')).join('') +
-    '<h3>Loại hạ tầng</h3>' + Object.entries(TYPES).map(([k, v]) => ck('types', k, v[0], '<span class="sw" style="background:' + v[1] + '"></span>')).join('') +
+    hd('Loại hạ tầng', 'types') + Object.entries(TYPES).map(([k, v]) => ck('types', k, v[0], '<span class="sw" style="background:' + v[1] + '"></span>')).join('') +
     '<h3>Trạng thái</h3>' + Object.entries(STATUS).map(([k, v]) => ck('statuses', k, v, '')).join('') +
     '<label class="chk"><input type="checkbox" id="late"> Chỉ dự án chậm &gt; 12 tháng</label>' +
     '<div class="legend-dash"><i></i>đang thi công · <i style="border-top-style:dashed"></i>chủ trương · <i style="border-top-style:dotted"></i>quy hoạch</div>' +
-    '<h3>Chủ đầu tư BĐS</h3>' + Object.entries(GROUPS).map(([k, v]) => ck('groups', k, v[0], '<span class="sw ring" style="border-color:' + v[1] + '"></span>')).join('') +
+    hd('Chủ đầu tư BĐS', 'groups') + Object.entries(GROUPS).map(([k, v]) => ck('groups', k, v[0], '<span class="sw ring" style="border-color:' + v[1] + '"></span>')).join('') +
     '<h3>Ngưỡng liên kết BĐS ↔ hạ tầng</h3><div class="rng"><span>Trực tiếp ≤</span><b id="t1v"></b><input type="range" id="t1" min="0.5" max="3" step="0.5" aria-label="Ngưỡng trực tiếp (km)"><span></span><span>Gián tiếp ≤</span><b id="t2v"></b><input type="range" id="t2" min="1" max="8" step="0.5" aria-label="Ngưỡng gián tiếp (km)"></div>' +
     '<p class="legend-dash">Khoảng cách tính từ mép dự án BĐS (quy đổi theo diện tích) đến tuyến, hoặc đến ga gần nhất với metro đã có ga trên OSM.</p>';
   $('t1').value = S.t1; $('t2').value = S.t2; $('t1v').textContent = S.t1 + ' km'; $('t2v').textContent = S.t2 + ' km';
+  $('rail').addEventListener('click', e => {
+    const b = e.target.closest('[data-all]'); if (!b) return;
+    const g = b.dataset.all, on = !!b.dataset.on;
+    $('rail').querySelectorAll('input[data-g="' + g + '"]').forEach(i => { i.checked = on; S[g][on ? 'add' : 'delete'](i.value); });
+    renderAll();
+  });
   $('rail').addEventListener('change', e => {
     const t = e.target;
     if (t.dataset.g) { S[t.dataset.g][t.checked ? 'add' : 'delete'](t.value); }

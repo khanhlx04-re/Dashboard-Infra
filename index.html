@@ -47,6 +47,11 @@ main{position:relative;min-height:0}
 .rail{background:var(--sea2);border-right:1px solid var(--sea3);overflow:auto;padding:12px 14px}
 .rail h3{font-size:13px;font-weight:600;color:var(--mute);margin:14px 0 6px}
 .rail h3:first-child{margin-top:0}
+.rail h3.hd{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.rail .all{display:flex;gap:2px}
+.rail .all button{font:inherit;font-size:12px;font-weight:500;color:#7fb4ff;background:none;border:0;padding:2px 5px;border-radius:4px;cursor:pointer}
+.rail .all button:hover{background:rgba(127,180,255,.14)}
+.rail .all button:focus-visible{outline:2px solid #7fb4ff}
 .chk{display:flex;align-items:center;gap:8px;padding:3px 0;font-size:14px;cursor:pointer}
 .chk input{width:16px;height:16px;accent-color:var(--sky)}
 .sw{width:14px;height:4px;border-radius:2px;flex:none}
