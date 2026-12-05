@@ -66,6 +66,7 @@ function initMap() {
   renderer = L.canvas({ tolerance: 6 });
   map = L.map('map', { preferCanvas: true, renderer, zoomSnap: 0.25, attributionControl: true, minZoom: 8 });
   map.attributionControl.setPrefix('').addAttribution('Bản đồ nền © OpenStreetMap contributors (ODbL)');
+  L.control.scale({ metric: true, imperial: false, maxWidth: 140, position: 'bottomleft' }).addTo(map);
   baseLayer = L.layerGroup().addTo(map); reLayer = L.layerGroup().addTo(map); infraLayer = L.layerGroup().addTo(map); selLayer = L.layerGroup().addTo(map);
   map.on('zoomend', () => $('map').classList.toggle('map-z-lo', map.getZoom() < 12));
   map.on('click', () => { if (S.sel) { S.sel = null; closeDrawer(); drawMap(); } });
@@ -74,8 +75,12 @@ function drawBase() {
   if (!map) return;
   baseLayer.clearLayers();
   const g = base.geo[S.city];
-  L.polygon(g.boundary, { renderer, color: '#3d6a96', weight: 1.5, fillColor: '#0d2742', fillOpacity: 1, interactive: false }).addTo(baseLayer);
-  g.roads.forEach(r => { if (r.k === 'motorway' || r.k === 'trunk') L.polyline(r.c, { renderer, color: '#2b4c6e', weight: r.k === 'motorway' ? 1.6 : 1, interactive: false }).addTo(baseLayer); });
+  // survey graticule: 0.05° minor lines, 0.25° major
+  const bb = L.latLngBounds(g.boundary.flat()), st = 0.05, gl = (a, b, i) => L.polyline([a, b], { renderer, color: '#14304b', weight: i % 5 ? 0.5 : 1, interactive: false }).addTo(baseLayer);
+  for (let i = Math.floor(bb.getWest() / st) - 1; i * st <= bb.getEast() + st; i++) gl([bb.getSouth() - 0.3, i * st], [bb.getNorth() + 0.3, i * st], i);
+  for (let i = Math.floor(bb.getSouth() / st) - 1; i * st <= bb.getNorth() + st; i++) gl([i * st, bb.getWest() - 0.3], [i * st, bb.getEast() + 0.3], i);
+  L.polygon(g.boundary, { renderer, color: '#4a7aa8', weight: 1.5, fillColor: '#0e2338', fillOpacity: 1, interactive: false }).addTo(baseLayer);
+  g.roads.forEach(r => { if (r.k === 'motorway' || r.k === 'trunk') L.polyline(r.c, { renderer, color: '#2a4866', weight: r.k === 'motorway' ? 1.6 : 1, interactive: false }).addTo(baseLayer); });
   const big = /Sông (Hồng|Đuống|Sài Gòn|Đồng Nai|Nhà Bè|Soài Rạp|Lòng Tàu|Đáy)/;
   g.rivers.forEach(r => L.polyline(r.c, { renderer, color: '#1f6aa5', weight: big.test(r.n) ? 3.5 : 1.2, opacity: big.test(r.n) ? 0.9 : 0.6, interactive: false }).addTo(baseLayer));
   g.places.forEach(p => L.marker(p.p, { interactive: false, keyboard: false, icon: L.divIcon({ className: '', iconSize: null, html: '<span class="place ' + (p.t === 'suburb' ? 'suburb' : 'town') + '">' + esc(p.n) + '</span>' }) }).addTo(baseLayer));
@@ -184,7 +189,7 @@ function drawKpis() {
   const late = vis.filter(C.isLate).length;
   const direct = visRe().reduce((s, r) => s + linksOfRe(r).filter(x => x.tier === 'direct' && vis.some(p => p.id === x.id)).length, 0);
   const k = (v, l, cls) => '<div class="kpi' + (cls ? ' ' + cls : '') + '"><b>' + v + '</b><span>' + l + '</span></div>';
-  $('kpis').innerHTML = k(vis.length, 'dự án hạ tầng') + k(cap ? C.fmtNum(Math.round(cap / 1000)) + ' nghìn tỷ' : '—', 'tổng vốn công bố') +
+  $('kpis').innerHTML = k(vis.length, 'dự án hạ tầng') + k(cap ? C.fmtNum(Math.round(cap / 1000)) + '<small>nghìn tỷ</small>' : '—', 'tổng vốn công bố') +
     k(avg == null ? '—' : C.fmtNum(avg) + '%', 'thi công TB (' + prog.length + ' DA đang làm)') + k(late, 'chậm > 12 tháng', late ? 'alert' : '') + k(direct, 'liên kết BĐS trực tiếp');
 }
 
