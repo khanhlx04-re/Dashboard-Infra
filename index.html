@@ -6,7 +6,7 @@
 <title>Hạ tầng HN & TP.HCM</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,300..800&display=swap">
-<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/maplibre-gl/5.24.0/maplibre-gl.min.css">
 <style>
 /* VOICE: a planning office's war-room atlas — calm, exact, every number sourced.
    v2: the page is a planning drawing sheet. Header = drawing title block (KPI cells split by full-height rules, condensed figures);
@@ -68,20 +68,24 @@ main{position:relative;min-height:0}
 .rng input{width:100%;accent-color:var(--pink)}
 .legend-dash{font-size:12px;color:var(--mute);line-height:1.7}
 .legend-dash i{display:inline-block;width:26px;border-top:3px solid var(--ink);vertical-align:middle;margin-right:6px}
-#map{background:#081624;height:100%}
-.leaflet-container{font:inherit;background:#081624}
-.leaflet-bar{border:1px solid var(--rule)!important;border-radius:6px!important;box-shadow:none!important;overflow:hidden}
-.leaflet-bar a,.leaflet-bar a:hover{background:var(--sea2);color:var(--ink);border-bottom-color:var(--rule)}
-.leaflet-bar a:hover{background:var(--sea3)}
-.leaflet-control-scale-line{background:rgba(8,22,36,.75);border-color:var(--mute);color:var(--mute);font-size:11px;font-variant-numeric:tabular-nums}
-.leaflet-control-attribution{background:rgba(8,22,36,.75)!important;color:#6f8aa5}
-.leaflet-control-attribution a{color:var(--mute)}
-.leaflet-tooltip.tip{background:#fff;color:var(--paper-ink);border:0;border-radius:6px;box-shadow:0 6px 24px rgba(0,0,0,.35);padding:8px 10px;max-width:300px;white-space:normal;font-size:13px;line-height:1.4}
+#map{background:#081624;position:absolute;inset:0}
+.mapwrap{position:relative;min-height:0}
+.maplibregl-map{font:inherit}
+.maplibregl-ctrl-group{background:var(--sea2)!important;border:1px solid var(--rule);border-radius:6px!important;box-shadow:none!important;overflow:hidden}
+.maplibregl-ctrl-group button{width:34px;height:34px}
+.maplibregl-ctrl-group button+button{border-top:1px solid var(--rule)!important}
+.maplibregl-ctrl-group button:hover{background-color:var(--sea3)!important}
+.maplibregl-ctrl-group .maplibregl-ctrl-icon{filter:invert(1) brightness(.9)}
+.maplibregl-ctrl-scale{background:rgba(8,22,36,.75);border-color:var(--mute);color:var(--mute);font-size:11px;font-variant-numeric:tabular-nums}
+.maplibregl-ctrl-attrib{background:rgba(8,22,36,.75)!important;color:#6f8aa5;font-size:11px}
+.maplibregl-ctrl-attrib a{color:var(--mute)}
+.map-msg{position:absolute;left:50%;top:14px;transform:translateX(-50%);z-index:3;background:var(--sea2);border:1px solid var(--rule);border-radius:6px;padding:7px 12px;font-size:13px;color:var(--ink);font-variant-numeric:tabular-nums;pointer-events:none;white-space:nowrap}
+.map-msg[hidden]{display:none}
+.tip{pointer-events:none}
+.tip .maplibregl-popup-content{background:#fff;color:var(--paper-ink);border-radius:6px;box-shadow:0 6px 24px rgba(0,0,0,.35);padding:8px 10px;font-size:13px;line-height:1.4}
+.tip .maplibregl-popup-tip{display:none}
 .tip b{display:block;font-size:14px;margin-bottom:2px}
 .tip .m{color:var(--paper-mute)}
-.place{color:#6f8aa5;font-size:11px;white-space:nowrap;text-shadow:0 0 3px #081624,0 0 3px #081624;pointer-events:none}
-.place.town{color:#b6cde3;font-size:12px;font-weight:600;font-variation-settings:"wdth" 80;letter-spacing:.01em}
-.map-z-lo .place.suburb{display:none}
 .side{background:var(--sea2);border-left:1px solid var(--rule);overflow:auto;scrollbar-width:thin;scrollbar-color:var(--sea3) transparent}
 .side h3{font-size:13px;font-weight:600;color:var(--mute);margin:0;padding:12px 14px 9px;position:sticky;top:0;z-index:1;background:var(--sea2);border-bottom:1px solid var(--rule)}
 .mini{display:block;width:100%;text-align:left;background:none;border:0;border-bottom:1px solid var(--sea3);border-left:3px solid transparent;color:var(--ink);padding:9px 14px 9px 11px}
@@ -217,7 +221,7 @@ details.raw summary{cursor:pointer;color:var(--paper-mute);font-size:13px}
     <div class="loading" id="loading">Đang tải dữ liệu…</div>
     <section class="view on" id="v-map">
       <aside class="rail" id="rail"></aside>
-      <div id="map" aria-label="Bản đồ dự án"></div>
+      <div class="mapwrap"><div id="map" aria-label="Bản đồ dự án"></div><div class="map-msg" id="map-msg" role="status">Đang tải bản đồ nền…</div></div>
       <div class="side"><h3 id="side-h">Dự án</h3><div id="side"></div></div>
     </section>
     <section class="view paper" id="v-list">
@@ -268,7 +272,9 @@ details.raw summary{cursor:pointer;color:var(--paper-mute);font-size:13px}
   <div class="dr-h"><div style="flex:1"><div id="dr-tags"></div><h2 id="dr-title"></h2></div><button class="x" id="dr-x" aria-label="Đóng">×</button></div>
   <div class="dr-b" id="dr-body"></div>
 </aside>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/maplibre-gl/5.24.0/maplibre-gl.min.js"></script>
+<script src="https://unpkg.com/pmtiles@4.5.0/dist/pmtiles.js"></script>
+<script src="https://unpkg.com/@protomaps/basemaps@5.7.2/dist/basemaps.js"></script>
 <script src="src/core.js"></script>
 <script src="src/app.js"></script>
 </body>

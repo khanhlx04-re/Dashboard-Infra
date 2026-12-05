@@ -60,32 +60,148 @@ const linksOfRe = r => (dist[r.id] || []).map(x => ({ ...x, tier: C.linkTier(x.d
 const linksOfInfra = p => re.filter(r => r.city === p.city).map(r => { const x = (dist[r.id] || []).find(y => y.id === p.id); return x ? { id: r.id, d: x.d, tier: C.linkTier(x.d, S.t1, S.t2) } : null; })
   .filter(x => x && x.tier).sort((a, b) => a.d - b.d);
 
-/* ---------- map ---------- */
-let map, baseLayer, infraLayer, reLayer, selLayer, renderer;
+/* ---------- map ----------
+   MapLibre GL + a Protomaps (OpenStreetMap) vector basemap cut to each city and served as the artifact's own files
+   (tiles/, assets/fonts.json, assets/sprites): the artifact cannot load tiles from other hosts.
+   Project data is [lat, lng]; MapLibre wants [lng, lat]. */
+const CITY_BOX = { hn: [[105.25, 20.53], [106.06, 21.42]], hcm: [[106.3, 10.3], [107.62, 11.55]] };
+const NIGHT = { // dashboard palette over Protomaps' dark flavour
+  background: '#081624', earth: '#0f253b', water: '#16507f', ocean_label: '#3d6a96',
+  park_a: '#0f2a30', park_b: '#11302f', wood_a: '#0f2930', wood_b: '#0f2930', scrub_a: '#0f2832', scrub_b: '#0f2832', zoo: '#0f2a30',
+  industrial: '#112539', hospital: '#13263a', school: '#13263a', military: '#112539', pedestrian: '#112539', sand: '#13283a', beach: '#13283a', glacier: '#13283a',
+  aerodrome: '#122a40', runway: '#1d3a57', buildings: '#1a3550', pier: '#1b3550',
+  highway: '#3a6890', highway_casing_early: '#0b1d2f', highway_casing_late: '#0b1d2f', major: '#2e5577', major_casing_early: '#0b1d2f', major_casing_late: '#0b1d2f',
+  link: '#2e5577', link_casing: '#0b1d2f', minor_a: '#22405d', minor_b: '#22405d', minor_casing: '#0b1d2f', minor_service: '#162d45', minor_service_casing: '#0b1d2f', other: '#152b42',
+  bridges_highway: '#3a6890', bridges_major: '#2e5577', bridges_link: '#2e5577', bridges_minor: '#22405d', bridges_other: '#152b42',
+  bridges_highway_casing: '#0b1d2f', bridges_major_casing: '#0b1d2f', bridges_link_casing: '#0b1d2f', bridges_minor_casing: '#0b1d2f', bridges_other_casing: '#0b1d2f',
+  tunnel_highway: '#1c3550', tunnel_major: '#1a3149', tunnel_link: '#1a3149', tunnel_minor: '#152b42', tunnel_other: '#132840',
+  tunnel_highway_casing: '#0b1d2f', tunnel_major_casing: '#0b1d2f', tunnel_link_casing: '#0b1d2f', tunnel_minor_casing: '#0b1d2f', tunnel_other_casing: '#0b1d2f',
+  railway: '#35506c', boundaries: '#3a5a7a',
+  roads_label_minor: '#58738f', roads_label_minor_halo: '#0e2236', roads_label_major: '#7f9bb8', roads_label_major_halo: '#0e2236',
+  city_label: '#c9dbec', city_label_halo: '#081624', subplace_label: '#7f9bb8', subplace_label_halo: '#081624',
+  state_label: '#4f6c88', state_label_halo: '#081624', country_label: '#6f8aa5', address_label: '#4f6c88', address_label_halo: '#0e2236'
+};
+const ll = p => [p[1], p[0]];
+const asset = f => new URL(f, location.href).href;
+const tilesUrl = city => asset('tiles/' + city + '.pmtiles');
+let map = null, mapReady = false, popup = null;
+
+/** The artifact serves no binary tile files, so each city's .pmtiles comes as base64 text slices (tools/pack-tiles.ps1),
+    fetched in parallel, decoded once and kept in memory; only the city on screen is loaded. */
+const b64bytes = s => { if (Uint8Array.fromBase64) return Uint8Array.fromBase64(s); const t = atob(s), u = new Uint8Array(t.length); for (let i = 0; i < t.length; i++) u[i] = t.charCodeAt(i); return u; };
+let tileIndex = null;
+function pmSource(city) {
+  let whole = null;
+  async function load() {
+    tileIndex = tileIndex || fetch(asset('tiles/tiles.json')).then(r => { if (!r.ok) throw new Error('tiles.json ' + r.status); return r.json(); });
+    const m = (await tileIndex)[city], got = new Array(m.parts).fill(0), total = m.bytes * 4 / 3;
+    const show = () => mapMsg('Đang tải bản đồ nền ' + CITY[city] + '… ' + Math.min(99, Math.round(got.reduce((a, b) => a + b, 0) / total * 100)) + '%');
+    show();
+    const parts = await Promise.all(got.map(async (_, i) => {
+      const r = await fetch(asset('tiles/' + city + '-' + i + '.txt'));
+      if (!r.ok) throw new Error('tiles ' + r.status);
+      if (!r.body) return b64bytes(await r.text());
+      const rd = r.body.getReader(), dec = new TextDecoder(); let txt = '';
+      for (;;) { const { done, value } = await rd.read(); if (done) break; got[i] += value.length; txt += dec.decode(value, { stream: true }); show(); }
+      return b64bytes(txt + dec.decode());
+    }));
+    const out = new Uint8Array(m.bytes); let at = 0; parts.forEach(p => { out.set(p, at); at += p.length; });
+    return out.buffer;
+  }
+  return {
+    getKey: () => tilesUrl(city),
+    async getBytes(o, n) { whole = whole || load(); const b = await whole; return { data: b.slice(o, o + n) }; }
+  };
+}
+/** Glyphs come from one JSON bundle (assets/fonts.json) through the glyphs:// protocol; a missing range is drawn locally by MapLibre. */
+let fontBundle = null;
+async function glyphs(params) {
+  fontBundle = fontBundle || fetch(asset('assets/fonts.json')).then(r => r.json());
+  const m = params.url.match(/^glyphs:\/\/([^/]+)\/(\d+-\d+)\.pbf/), key = decodeURIComponent(m[1]).split(',')[0].toLowerCase().replace(/ /g, '-') + '/' + m[2];
+  const b = (await fontBundle)[key];
+  if (!b) throw new Error('no glyphs ' + key);
+  return { data: b64bytes(b).buffer };
+}
+function mapMsg(t) { const m = $('map-msg'); if (!m) return; m.textContent = t || ''; m.hidden = !t; }
+
+function baseStyle(city) {
+  const flavor = Object.assign({}, basemaps.namedFlavor('dark'), NIGHT);
+  return {
+    version: 8, glyphs: 'glyphs://{fontstack}/{range}.pbf', sprite: asset('assets/sprites/dark'),
+    sources: { protomaps: { type: 'vector', url: 'pmtiles://' + tilesUrl(city), attribution: '<a href="https://www.openstreetmap.org/copyright">© OpenStreetMap</a> · <a href="https://protomaps.com">Protomaps</a>' } },
+    layers: basemaps.layers('protomaps', flavor, { lang: 'vi' }).filter(l => !/^pois/.test(l.id))
+  };
+}
 function initMap() {
-  renderer = L.canvas({ tolerance: 6 });
-  map = L.map('map', { preferCanvas: true, renderer, zoomSnap: 0.25, attributionControl: true, minZoom: 8 });
-  map.attributionControl.setPrefix('').addAttribution('Bản đồ nền © OpenStreetMap contributors (ODbL)');
-  L.control.scale({ metric: true, imperial: false, maxWidth: 140, position: 'bottomleft' }).addTo(map);
-  baseLayer = L.layerGroup().addTo(map); reLayer = L.layerGroup().addTo(map); infraLayer = L.layerGroup().addTo(map); selLayer = L.layerGroup().addTo(map);
-  map.on('zoomend', () => $('map').classList.toggle('map-z-lo', map.getZoom() < 12));
-  map.on('click', () => { if (S.sel) { S.sel = null; closeDrawer(); drawMap(); } });
+  const protocol = new pmtiles.Protocol();
+  maplibregl.addProtocol('pmtiles', protocol.tile);
+  maplibregl.addProtocol('glyphs', glyphs);
+  Object.keys(CITY).forEach(c => protocol.add(new pmtiles.PMTiles(pmSource(c))));
+  map = new maplibregl.Map({
+    container: 'map', style: baseStyle(S.city), bounds: CITY_BOX[S.city], fitBoundsOptions: { padding: 10 },
+    minZoom: 7.5, maxZoom: 17, dragRotate: false, pitchWithRotate: false, attributionControl: { compact: false }
+  });
+  map.touchZoomRotate.disableRotation();
+  map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-left');
+  map.addControl(new maplibregl.ScaleControl({ maxWidth: 140, unit: 'metric' }), 'bottom-left');
+  popup = new maplibregl.Popup({ closeButton: false, closeOnClick: false, className: 'tip', offset: 12, maxWidth: '300px' });
+  map.on('style.load', () => { addOverlay(); mapReady = true; drawMap(); });
+  map.once('idle', () => mapMsg(''));
+  map.on('error', e => { if (/tiles|pmtiles/.test(String(e.error && e.error.message))) mapMsg('Không tải được bản đồ nền (' + e.error.message + ').'); });
+  const HIT = ['infra-hit', 'infra-pt', 're-pt', 're-fill'];
+  const pick = pt => { const f = map.queryRenderedFeatures(pt, { layers: HIT }); return f.find(x => x.layer.id !== 're-fill' && x.layer.id !== 're-pt') || f.find(x => x.layer.id === 're-pt') || f[0]; };
+  map.on('mousemove', e => {
+    if (!mapReady) return;
+    const f = pick(e.point);
+    map.getCanvas().style.cursor = f ? 'pointer' : '';
+    if (!f) { popup.remove(); return; }
+    const p = f.properties.k === 're' ? reById(f.properties.id) : byId(f.properties.id);
+    if (!p) return;
+    popup.setLngLat(e.lngLat).setHTML(f.properties.k === 're' ? tipRe(p) : tipInfra(p)).addTo(map);
+  });
+  map.on('mouseout', () => popup.remove());
+  map.on('click', e => {
+    const f = mapReady && pick(e.point);
+    if (f) return select(f.properties.k === 're' ? 're' : 'infra', f.properties.id);
+    if (S.sel) { S.sel = null; closeDrawer(); drawMap(); drawSide(); }
+  });
 }
 function drawBase() {
   if (!map) return;
-  baseLayer.clearLayers();
-  const g = base.geo[S.city];
-  // survey graticule: 0.05° minor lines, 0.25° major
-  const bb = L.latLngBounds(g.boundary.flat()), st = 0.05, gl = (a, b, i) => L.polyline([a, b], { renderer, color: '#14304b', weight: i % 5 ? 0.5 : 1, interactive: false }).addTo(baseLayer);
-  for (let i = Math.floor(bb.getWest() / st) - 1; i * st <= bb.getEast() + st; i++) gl([bb.getSouth() - 0.3, i * st], [bb.getNorth() + 0.3, i * st], i);
-  for (let i = Math.floor(bb.getSouth() / st) - 1; i * st <= bb.getNorth() + st; i++) gl([i * st, bb.getWest() - 0.3], [i * st, bb.getEast() + 0.3], i);
-  L.polygon(g.boundary, { renderer, color: '#4a7aa8', weight: 1.5, fillColor: '#0e2338', fillOpacity: 1, interactive: false }).addTo(baseLayer);
-  g.roads.forEach(r => { if (r.k === 'motorway' || r.k === 'trunk') L.polyline(r.c, { renderer, color: '#2a4866', weight: r.k === 'motorway' ? 1.6 : 1, interactive: false }).addTo(baseLayer); });
-  const big = /Sông (Hồng|Đuống|Sài Gòn|Đồng Nai|Nhà Bè|Soài Rạp|Lòng Tàu|Đáy)/;
-  g.rivers.forEach(r => L.polyline(r.c, { renderer, color: '#1f6aa5', weight: big.test(r.n) ? 3.5 : 1.2, opacity: big.test(r.n) ? 0.9 : 0.6, interactive: false }).addTo(baseLayer));
-  g.places.forEach(p => L.marker(p.p, { interactive: false, keyboard: false, icon: L.divIcon({ className: '', iconSize: null, html: '<span class="place ' + (p.t === 'suburb' ? 'suburb' : 'town') + '">' + esc(p.n) + '</span>' }) }).addTo(baseLayer));
-  map.fitBounds(L.latLngBounds(g.boundary.flat()), { padding: [10, 10] });
-  $('map').classList.toggle('map-z-lo', map.getZoom() < 12);
+  mapReady = false; popup && popup.remove();
+  map.setStyle(baseStyle(S.city), { diff: false });
+  map.fitBounds(CITY_BOX[S.city], { padding: 10, duration: 0 });
+}
+
+const EMPTY = { type: 'FeatureCollection', features: [] };
+const circle = (pt, km, n = 72) => { const k = Math.cos(pt[0] * Math.PI / 180), r = []; for (let i = 0; i <= n; i++) { const a = i / n * 2 * Math.PI; r.push([pt[1] + km / (111.32 * k) * Math.cos(a), pt[0] + km / 110.574 * Math.sin(a)]); } return r; };
+const W = (base, z1) => ['interpolate', ['linear'], ['zoom'], 9, ['*', base, 0.75], 13, base, 16, ['*', base, z1]];
+function addOverlay() {
+  const g = base.geo[S.city], before = (map.getStyle().layers.find(l => l.type === 'symbol') || {}).id;
+  const src = id => map.addSource(id, { type: 'geojson', data: EMPTY });
+  ['re', 're-pt', 'infra', 'infra-pt', 'sel'].forEach(src);
+  // dim everything outside the city boundary, then draw the boundary itself
+  map.addSource('mask', { type: 'geojson', data: { type: 'Feature', geometry: { type: 'Polygon', coordinates: [[[-180, -85], [180, -85], [180, 85], [-180, 85], [-180, -85]]].concat(g.boundary.map(r => r.map(ll))) } } });
+  map.addLayer({ id: 'mask', type: 'fill', source: 'mask', paint: { 'fill-color': '#050f1a', 'fill-opacity': 0.6 } }, before);
+  map.addLayer({ id: 'bound', type: 'line', source: 'mask', paint: { 'line-color': '#4a7aa8', 'line-width': 1.4, 'line-opacity': 0.9 } }, before);
+  map.addLayer({ id: 're-fill', type: 'fill', source: 're', paint: { 'fill-color': ['get', 'c'], 'fill-opacity': ['get', 'fo'] } }, before);
+  map.addLayer({ id: 're-line', type: 'line', source: 're', paint: { 'line-color': ['get', 'c'], 'line-width': ['get', 'w'], 'line-opacity': ['get', 'o'] } }, before);
+  const line = (id, filter, extra = {}) => map.addLayer({ id, type: 'line', source: 'infra', filter, layout: { 'line-cap': 'round', 'line-join': 'round' },
+    paint: Object.assign({ 'line-color': ['get', 'c'], 'line-width': W(['get', 'w'], 2), 'line-opacity': ['get', 'o'] }, extra) });
+  line('infra-glow', ['==', ['get', 'glow'], 1], { 'line-width': W(['+', ['get', 'w'], 9], 1.6), 'line-blur': 7, 'line-opacity': 0.38 });
+  line('infra-solid', ['==', ['get', 'dash'], 0]);
+  line('infra-dash', ['==', ['get', 'dash'], 1], { 'line-dasharray': [2.2, 1.6] });
+  line('infra-dot', ['==', ['get', 'dash'], 2], { 'line-dasharray': [0.1, 2.2] });
+  line('infra-hit', ['has', 'id'], { 'line-width': 16, 'line-opacity': 0 });
+  [[3, 3], [0.5, 3]].forEach((d, i) => map.addLayer({ id: 'sel' + i, type: 'line', source: 'sel', filter: ['==', ['get', 'd'], i], paint: { 'line-color': '#ffffff', 'line-width': 1.2, 'line-opacity': 0.85, 'line-dasharray': d } }));
+  map.addLayer({ id: 're-pt', type: 'circle', source: 're-pt', paint: { 'circle-radius': ['get', 'r'], 'circle-color': ['get', 'c'], 'circle-stroke-color': '#081624', 'circle-stroke-width': 1.5, 'circle-opacity': ['get', 'o'], 'circle-stroke-opacity': ['get', 'o'] } });
+  map.addLayer({ id: 'infra-pt', type: 'circle', source: 'infra-pt', paint: { 'circle-radius': ['get', 'r'], 'circle-color': ['get', 'c'], 'circle-stroke-color': '#ffffff', 'circle-stroke-width': 1.5, 'circle-opacity': ['get', 'o'], 'circle-stroke-opacity': ['get', 'o'] } });
+  map.addLayer({ id: 'infra-name', type: 'symbol', source: 'infra', minzoom: 11.5, filter: ['==', ['get', 'o'], 1],
+    layout: { 'symbol-placement': 'line', 'text-field': ['get', 'name'], 'text-font': ['Noto Sans Medium'], 'text-size': 12, 'symbol-spacing': 420, 'text-max-angle': 30 },
+    paint: { 'text-color': ['get', 'c'], 'text-halo-color': '#081624', 'text-halo-width': 1.6 } });
+  map.addLayer({ id: 're-name', type: 'symbol', source: 're-pt', minzoom: 11, filter: ['==', ['get', 'o'], 1],
+    layout: { 'text-field': ['get', 'name'], 'text-font': ['Noto Sans Medium'], 'text-size': 12, 'text-offset': [0, 1.1], 'text-anchor': 'top', 'text-max-width': 9 },
+    paint: { 'text-color': '#ffffff', 'text-halo-color': '#081624', 'text-halo-width': 1.6 } });
 }
 function tipInfra(p) {
   return '<b>' + esc(p.name) + '</b><span class="m">' + esc(TYPES[p.type][0]) + ' · ' + esc(STATUS[p.status]) + '</span><br>' +
@@ -97,44 +213,40 @@ function tipRe(r) {
   return '<b>' + esc(r.name) + '</b><span class="m">' + esc(GROUPS[r.group][0]) + ' · ' + esc(RESTATUS[r.status] || '') + '</span><br>' +
     (r.areaHa ? 'Quy mô: ' + C.fmtNum(r.areaHa) + ' ha<br>' : '') + 'Hạ tầng liên kết: ' + l.filter(x => x.tier === 'direct').length + ' trực tiếp, ' + l.filter(x => x.tier === 'indirect').length + ' gián tiếp';
 }
-function infraStyle(p, hi, dim) {
-  const col = TYPES[p.type][1], w = p.layer === 'trong_diem' ? 4 : 2.5;
-  return { renderer, color: col, weight: hi ? w + 3 : w, opacity: dim ? 0.18 : p.status === 'hoan_thanh' ? 0.6 : 1, lineCap: 'round',
-    dashArray: p.status === 'chu_truong' ? '10 7' : p.status === 'quy_hoach' ? '1 8' : null };
-}
 function drawMap() {
-  if (!map) return;
-  infraLayer.clearLayers(); reLayer.clearLayers(); selLayer.clearLayers();
+  if (!map || !mapReady) return;
   const vis = visInfra(), sel = S.sel;
   const hiInfra = new Set(), hiRe = new Set();
   if (sel && sel.kind === 'infra') { hiInfra.add(sel.id); const p = byId(sel.id); if (p) linksOfInfra(p).forEach(x => hiRe.add(x.id)); }
   if (sel && sel.kind === 're') { hiRe.add(sel.id); const r = reById(sel.id); if (r) linksOfRe(r).forEach(x => hiInfra.add(x.id)); }
+  const fc = features => ({ type: 'FeatureCollection', features });
+  const F = (geometry, properties) => ({ type: 'Feature', geometry, properties });
+  const reF = [], rePt = [];
   visRe().forEach(r => {
-    const col = GROUPS[r.group][1], dim = sel && !hiRe.has(r.id), rad = Math.max(250, C.reRadius(r) * 1000);
-    const c = L.circle(r.pt, { renderer, radius: rad, color: col, weight: hiRe.has(r.id) ? 3 : 1.5, fillColor: col, fillOpacity: dim ? 0.04 : 0.18, opacity: dim ? 0.3 : 1 });
-    const m = L.circleMarker(r.pt, { renderer, radius: 4, color: '#071a2e', weight: 1, fillColor: col, fillOpacity: dim ? 0.3 : 1 });
-    [c, m].forEach(l => { l.bindTooltip(tipRe(r), { sticky: true, className: 'tip', direction: 'top', offset: [0, -6] }); l.on('click', e => { L.DomEvent.stop(e); select('re', r.id); }); l.addTo(reLayer); });
+    const c = GROUPS[r.group][1], hi = hiRe.has(r.id), dim = sel && !hi, base = { k: 're', id: r.id, c, name: r.name };
+    reF.push(F({ type: 'Polygon', coordinates: [circle(r.pt, Math.max(0.25, C.reRadius(r)))] }, Object.assign({ fo: dim ? 0.04 : 0.16, w: hi ? 2.5 : 1.2, o: dim ? 0.3 : 0.9 }, base)));
+    rePt.push(F({ type: 'Point', coordinates: ll(r.pt) }, Object.assign({ r: hi ? 6 : 4, o: dim ? 0.35 : 1 }, base)));
   });
+  const inF = [], inPt = [];
   vis.forEach(p => {
-    const g = geoOf[p.id], hi = hiInfra.has(p.id), dim = sel && !hi;
-    const layers = [];
-    if (g.lines.length) {
-      if (p.status === 'thi_cong' && !dim) layers.push(L.polyline(g.lines, { renderer, color: TYPES[p.type][1], weight: (p.layer === 'trong_diem' ? 4 : 2.5) + 7, opacity: 0.16, interactive: false }));
-      layers.push(L.polyline(g.lines, infraStyle(p, hi, dim)));
-    }
-    g.points.forEach(pt => layers.push(L.circleMarker(pt, { renderer, radius: p.layer === 'trong_diem' ? (hi ? 11 : 8) : (hi ? 8 : 5), color: '#fff', weight: 1.5, fillColor: TYPES[p.type][1], fillOpacity: dim ? 0.25 : 1, opacity: dim ? 0.3 : 1 })));
-    layers.forEach(l => { if (l.options.interactive === false) { l.addTo(infraLayer); return; } l.bindTooltip(tipInfra(p), { sticky: true, className: 'tip', direction: 'top', offset: [0, -6] }); l.on('click', e => { L.DomEvent.stop(e); select('infra', p.id); }); l.addTo(infraLayer); });
+    const g = geoOf[p.id], hi = hiInfra.has(p.id), dim = sel && !hi, c = TYPES[p.type][1], big = p.layer === 'trong_diem';
+    const props = { k: 'infra', id: p.id, c, name: p.name, w: (big ? 3.5 : 2.2) + (hi ? 2.5 : 0), o: dim ? 0.18 : p.status === 'hoan_thanh' ? 0.6 : 1,
+      dash: p.status === 'chu_truong' ? 1 : p.status === 'quy_hoach' ? 2 : 0, glow: p.status === 'thi_cong' && !dim ? 1 : 0 };
+    if (g.lines.length) inF.push(F({ type: 'MultiLineString', coordinates: g.lines.map(l => l.map(ll)) }, props));
+    g.points.forEach(pt => inPt.push(F({ type: 'Point', coordinates: ll(pt) }, Object.assign({}, props, { r: big ? (hi ? 10 : 7) : (hi ? 7 : 4.5) }))));
   });
-  if (sel && sel.kind === 're') {
-    const r = reById(sel.id);
-    if (r) [S.t1, S.t2].forEach((t, i) => L.circle(r.pt, { renderer, radius: (t + C.reRadius(r)) * 1000, color: '#fff', weight: 1, dashArray: i ? '2 6' : '6 6', fill: false, interactive: false }).addTo(selLayer));
-  }
+  const selF = [];
+  if (sel && sel.kind === 're') { const r = reById(sel.id); if (r) [S.t1, S.t2].forEach((t, i) => selF.push(F({ type: 'LineString', coordinates: circle(r.pt, t + C.reRadius(r)) }, { d: i }))); }
+  map.getSource('re').setData(fc(reF)); map.getSource('re-pt').setData(fc(rePt));
+  map.getSource('infra').setData(fc(inF)); map.getSource('infra-pt').setData(fc(inPt)); map.getSource('sel').setData(fc(selF));
 }
 function focusOn(kind, id) {
   if (!map) return;
-  if (kind === 're') { const r = reById(id); if (r) map.flyTo(r.pt, Math.max(map.getZoom(), 13), { duration: 0.6 }); return; }
-  const g = geoOf[id]; const pts = g.lines.flat().concat(g.points);
-  if (pts.length) map.flyToBounds(L.latLngBounds(pts), { padding: [60, 60], maxZoom: 14, duration: 0.6 });
+  if (kind === 're') { const r = reById(id); if (r) map.flyTo({ center: ll(r.pt), zoom: Math.max(map.getZoom(), 13), duration: 700 }); return; }
+  const g = geoOf[id]; const pts = g.lines.flat().concat(g.points).map(ll);
+  if (!pts.length) return;
+  const b = pts.reduce((b, p) => b.extend(p), new maplibregl.LngLatBounds(pts[0], pts[0]));
+  map.fitBounds(b, { padding: 60, maxZoom: 14, duration: 700 });
 }
 
 /* ---------- filters rail + side list ---------- */
@@ -451,7 +563,7 @@ function setTab(t, push) {
   S.tab = t;
   document.querySelectorAll('nav.tabs [role=tab]').forEach(b => b.setAttribute('aria-selected', String(b.dataset.v === t)));
   document.querySelectorAll('.view').forEach(v => v.classList.toggle('on', v.id === 'v-' + t));
-  if (t === 'map' && map) setTimeout(() => map.invalidateSize(), 0);
+  if (t === 'map' && map) setTimeout(() => map.resize(), 0);
   renderAll();
   if (push) { try { history_replace(t); } catch (e) { /* hash not available */ } }
 }
@@ -502,7 +614,7 @@ async function load() {
   } catch (e) { $('loading').textContent = 'Không tải được dữ liệu (' + e.message + ').'; return; }
   base.infra.forEach(p => { geoOf[p.id] = geomFor(p); });
   recompute(); buildRail(); bind();
-  if (window.L) { initMap(); drawBase(); } else $('map').innerHTML = '<p class="msg" style="padding:20px">Không tải được thư viện bản đồ.</p>';
+  if (window.maplibregl && window.pmtiles && window.basemaps) initMap(); else $('map').innerHTML = '<p class="msg" style="padding:20px">Không tải được thư viện bản đồ.</p>';
   $('loading').remove();
   const h = location.hash.slice(1);
   setTab(['map', 'list', 'time', 'ana', 'queue'].includes(h) ? h : 'map');

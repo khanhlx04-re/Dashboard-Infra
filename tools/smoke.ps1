@@ -10,7 +10,7 @@ function Show($label, $pattern) { $m = [regex]::Match($dom, $pattern); "$label :
 "Loading still present: " + ($dom -match 'id="loading"')
 Show 'KPIs' '<div class="kpis" id="kpis">([\s\S]*?)</div>\s*</header>'
 Show 'Side' '<div id="side">([\s\S]{0,3000})'
-"Leaflet canvas present: " + ($dom -match 'leaflet-zoom-animated')
+"Map canvas present: " + ($dom -match "maplibregl-canvas")
 "Gantt rows: " + ([regex]::Matches($dom, 'class="g-row"').Count)
 "List rows: " + ([regex]::Matches($dom, '<tr data-id=').Count) + " / RE rows: " + ([regex]::Matches($dom, '<tr data-re=').Count)
 "Year cols: " + ([regex]::Matches($dom, 'class="col"').Count) + " / matrix cells d1: " + ([regex]::Matches($dom, 'class="d1"').Count)
