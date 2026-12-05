@@ -223,7 +223,7 @@ function drawGantt() {
   const grid = yrs.map(y => '<span class="g-grid" style="left:' + x(y * 12) + '%"></span>').join('') + '<span class="g-today" style="left:' + x(todayYm()) + '%" title="Hôm nay"></span>';
   let html = '<div class="g-axis"><div class="g-name msg">' + vis.length + ' dự án</div><div class="yrs">' + yrs.map(y => '<span style="left:' + x(y * 12) + '%">' + y + '</span>').join('') + '</div></div>';
   groups.forEach(gk => {
-    const rows = vis.filter(p => (grpBy === 'type' ? p.type : p.status) === gk).sort((a, b) => (C.ymNum(a.end) ?? 1e9) - (C.ymNum(b.end) ?? 1e9));
+    const rows = vis.filter(p => (grpBy === 'type' ? p.type : p.status) === gk).sort((a, b) => ((C.ymNum(a.end) ?? 1e9) - (C.ymNum(b.end) ?? 1e9)) || ((C.ymNum(a.start) ?? 1e9) - (C.ymNum(b.start) ?? 1e9)) || a.name.localeCompare(b.name, 'vi', { numeric: true }));
     if (!rows.length) return;
     html += '<div class="g-grp">' + esc(label(gk)) + ' (' + rows.length + ')</div>';
     rows.forEach(p => {
